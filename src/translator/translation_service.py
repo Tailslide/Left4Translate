@@ -219,7 +219,12 @@ class TranslationService:
             force_ipv4_connections()
         self.api_key = api_key
         self.base_url = "https://translation.googleapis.com/language/translate/v2"
-        self.headers = {'Content-Type': 'application/json'}
+        # The key travels in a header rather than the query string so it never
+        # becomes part of the URL that requests/urllib3 quote in their errors.
+        self.headers = {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': (api_key or '').strip(),
+        }
         self.target_language = target_language
         self.cache = LRUCache(maxsize=cache_size)
         # LRUCache is not thread-safe; the chat reader and voice worker
@@ -238,6 +243,12 @@ class TranslationService:
         # API quota across sessions). Loaded now, written by save_cache().
         self._cache_file = cache_file
         self._load_cache_file()
+
+    def _redact(self, value: object) -> str:
+        """Text of ``value`` with the API key masked, for logs and errors."""
+        text = str(value)
+        key = (self.api_key or '').strip()
+        return text.replace(key, '***') if key else text
 
     @staticmethod
     def _load_slang(slang_path: Optional[str]) -> Dict[str, str]:
@@ -444,14 +455,13 @@ class TranslationService:
 
                 response = requests.post(
                     self.base_url,
-                    params={'key': self.api_key},
                     json=data,
                     headers=self.headers,
                     timeout=REQUEST_TIMEOUT_SECONDS,
                 )
                 if response.status_code != 200:
                     logger.error(f"Translation API error - Status: {response.status_code}")
-                    logger.error(f"Response content: {response.text}")
+                    logger.error(f"Response content: {self._redact(response.text)}")
                     response.raise_for_status()
 
                 payload = response.json()['data']['translations'][0]
@@ -477,15 +487,15 @@ class TranslationService:
                     return text, None
 
                 attempts += 1
-                logger.error(f"HTTP Error on attempt {attempts}: {str(e)}")
+                logger.error(f"HTTP Error on attempt {attempts}: {self._redact(e)}")
                 if attempts >= self.retry_attempts:
-                    raise Exception(f"Translation failed after {attempts} attempts: {e}") from e
+                    raise Exception(f"Translation failed after {attempts} attempts: {self._redact(e)}") from e
                 time.sleep(1)  # Wait before retry
             except Exception as e:
                 attempts += 1
-                logger.error(f"Unexpected error on attempt {attempts}: {str(e)}")
+                logger.error(f"Unexpected error on attempt {attempts}: {self._redact(e)}")
                 if attempts >= self.retry_attempts:
-                    raise Exception(f"Translation failed after {attempts} attempts: {e}") from e
+                    raise Exception(f"Translation failed after {attempts} attempts: {self._redact(e)}") from e
                 time.sleep(1)  # Wait before retry
 
     def _apply_slang_postpass(self, original: str, translated: str) -> str:
@@ -543,7 +553,6 @@ class TranslationService:
 
             response = requests.post(
                 f"{self.base_url}/detect",  # This is a different endpoint for detection
-                params={'key': self.api_key},
                 json=data,
                 headers=self.headers,
                 timeout=REQUEST_TIMEOUT_SECONDS,
@@ -551,8 +560,8 @@ class TranslationService:
 
             if response.status_code != 200:
                 logger.error(f"Language detection API error - Status: {response.status_code}")
-                logger.error(f"Response content: {response.text}")
-                logger.error(f"Request URL: {response.url}")
+                logger.error(f"Response content: {self._redact(response.text)}")
+                logger.error(f"Request URL: {self._redact(response.url)}")
                 response.raise_for_status()
 
             result = response.json()
@@ -562,11 +571,11 @@ class TranslationService:
             return detected_lang
 
         except requests.exceptions.HTTPError as e:
-            logger.error(f"HTTP Error during language detection: {str(e)}")
+            logger.error(f"HTTP Error during language detection: {self._redact(e)}")
             raise  # Re-raise the error to be handled by the translate method
         except Exception as e:
-            logger.error(f"Unexpected error during language detection: {str(e)}")
-            raise Exception(f"Language detection failed: {e}") from e
+            logger.error(f"Unexpected error during language detection: {self._redact(e)}")
+            raise Exception(f"Language detection failed: {self._redact(e)}") from e
             
     def clear_cache(self):
         """Clear the translation cache."""
