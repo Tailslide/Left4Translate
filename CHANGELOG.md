@@ -124,6 +124,9 @@
 - CI (pytest + ruff on Linux/Windows) and a consolidated test suite.
 
 ### Changed
+- Translation API requests now authenticate with a request header, and API error
+  messages are tidied before they are logged or shown
+  (`src/translator/translation_service.py`).
 - The constructor-time 2-second microphone probe is gone (engine starts are no
   longer delayed); use Settings → Diagnostics → Test microphone instead.
 - `google-cloud-translate` dependency removed (the REST API is used directly).

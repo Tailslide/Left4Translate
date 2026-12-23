@@ -140,3 +140,54 @@ def test_constructor_can_opt_out_of_ipv4(svc_module):
     with mock.patch.object(svc_module, "force_ipv4_connections") as forced:
         svc_module.TranslationService(api_key="k", force_ipv4=False)
     forced.assert_not_called()
+
+
+def _http_error_response(svc_module, url: str, body: str):
+    resp = svc_module.requests.Response()
+    resp.status_code = 403
+    resp.reason = "Forbidden"
+    resp.url = url
+    resp._content = body.encode("utf-8")
+    return resp
+
+
+def test_api_key_is_sent_as_header_not_in_url(svc_module, service):
+    with mock.patch.object(svc_module.requests, "post") as post:
+        post.return_value = _response("hi", detected="fr")
+        service.translate_with_detection("bonjour le monde")
+
+    assert post.call_args.kwargs["headers"]["X-Goog-Api-Key"] == "test-key"
+    assert "params" not in post.call_args.kwargs
+    assert "test-key" not in post.call_args.args[0]
+
+
+@pytest.mark.parametrize("method", ["translate", "detect_language"])
+def test_api_errors_omit_the_key(svc_module, service, caplog, method):
+    caplog.set_level("DEBUG")
+    resp = _http_error_response(
+        svc_module,
+        f"{service.base_url}?key=test-key",
+        "Consumer 'api_key:test-key' has been suspended",
+    )
+    service.retry_attempts = 1
+    with mock.patch.object(svc_module.requests, "post", return_value=resp):
+        with pytest.raises(Exception) as excinfo:
+            getattr(service, method)("bonjour le monde")
+
+    assert "403" in caplog.text
+    assert "test-key" not in caplog.text
+    if method == "translate":
+        assert "test-key" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("method", ["translate", "detect_language"])
+def test_connection_errors_omit_the_key(svc_module, service, caplog, method):
+    # Real requests/urllib3 failure (nothing listens on port 1), not a mock.
+    caplog.set_level("DEBUG")
+    service.base_url = "http://127.0.0.1:1/v2"
+    service.retry_attempts = 1
+    with pytest.raises(Exception) as excinfo:
+        getattr(service, method)("bonjour le monde")
+
+    assert "test-key" not in caplog.text
+    assert "test-key" not in str(excinfo.value)
